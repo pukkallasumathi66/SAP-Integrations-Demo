@@ -22,8 +22,10 @@ class SqlAlchemySalesOrderRepository:
         order_date_from: date | None,
         order_date_to: date | None,
         currency: str | None,
+        search: str | None,
+        allowed_company_codes: tuple[str, ...],
     ) -> tuple[list[SalesOrderModel], str | None]:
-        stmt = select(SalesOrderModel)
+        stmt = select(SalesOrderModel).where(SalesOrderModel.company_code.in_(allowed_company_codes))
         if company_code:
             stmt = stmt.where(SalesOrderModel.company_code == company_code)
         if status:
@@ -36,6 +38,13 @@ class SqlAlchemySalesOrderRepository:
             stmt = stmt.where(SalesOrderModel.order_date <= order_date_to)
         if currency:
             stmt = stmt.where(SalesOrderModel.currency == currency)
+        if search:
+            stmt = stmt.where(
+                or_(
+                    SalesOrderModel.sap_order_id.icontains(search, autoescape=True),
+                    SalesOrderModel.customer_id.icontains(search, autoescape=True),
+                )
+            )
         if cursor_created_at and cursor_id:
             stmt = stmt.where(
                 or_(

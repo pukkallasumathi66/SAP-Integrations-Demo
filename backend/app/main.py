@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.infrastructure.database import Base, engine, get_session
 from app.infrastructure.repositories import SqlAlchemySalesOrderRepository
+from app.security import UserContext, require_sales_reader
 from app.settings import settings
 
 app = FastAPI(title="AI-Native SAP POC", version="0.1.0")
@@ -52,6 +53,13 @@ class CursorPayload(BaseModel):
     id: str
 
 
+class UserResponse(BaseModel):
+    subject: str
+    username: str
+    roles: list[str]
+    company_codes: list[str]
+
+
 def encode_cursor(created_at: datetime, order_id: str) -> str:
     payload = json.dumps({"created_at": created_at.isoformat(), "id": order_id})
     return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
@@ -79,6 +87,16 @@ def health_live() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/v1/auth/me", response_model=UserResponse)
+def get_authenticated_user(user: UserContext = Depends(require_sales_reader)) -> UserResponse:
+    return UserResponse(
+        subject=user.subject,
+        username=user.username,
+        roles=sorted(user.roles),
+        company_codes=sorted(user.company_codes),
+    )
+
+
 @app.get("/api/v1/sales-orders", response_model=PageResponse)
 def list_sales_orders(
     limit: int = Query(default=50, ge=1, le=200),
@@ -89,10 +107,14 @@ def list_sales_orders(
     order_date_from: date | None = None,
     order_date_to: date | None = None,
     currency: str | None = Query(default=None, pattern="^[A-Z]{3}$"),
+    search: str | None = Query(default=None, min_length=1, max_length=100),
+    user: UserContext = Depends(require_sales_reader),
     session: Session = Depends(get_session),
 ) -> PageResponse:
     if order_date_from and order_date_to and order_date_from > order_date_to:
         raise HTTPException(status_code=400, detail="order_date_from must be on or before order_date_to")
+    if company_code and company_code not in user.company_codes:
+        raise HTTPException(status_code=403, detail="Company code is outside your access scope")
 
     cursor_created_at = None
     cursor_id = None
@@ -109,6 +131,8 @@ def list_sales_orders(
         order_date_from=order_date_from,
         order_date_to=order_date_to,
         currency=currency,
+        search=search,
+        allowed_company_codes=tuple(user.company_codes),
     )
     encoded_cursor = None
     if next_cursor:
@@ -122,8 +146,12 @@ def list_sales_orders(
 
 
 @app.get("/api/v1/sales-orders/{order_id}", response_model=SalesOrderResponse)
-def get_sales_order(order_id: str, session: Session = Depends(get_session)) -> SalesOrderResponse:
+def get_sales_order(
+    order_id: str,
+    user: UserContext = Depends(require_sales_reader),
+    session: Session = Depends(get_session),
+) -> SalesOrderResponse:
     row = SqlAlchemySalesOrderRepository(session).get_order(order_id)
-    if row is None:
+    if row is None or row.company_code not in user.company_codes:
         raise HTTPException(status_code=404, detail="Sales order not found")
     return SalesOrderResponse.model_validate(row)

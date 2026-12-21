@@ -1,4 +1,17 @@
 services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_HOSTNAME: http://localhost:8080
+      KC_HTTP_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -6,7 +19,7 @@ services:
       POSTGRES_USER: sap
       POSTGRES_PASSWORD: sap
     ports:
-      - "5432:5432"
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -20,6 +33,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://sap:sap@postgres:5432/sap_poc
       CORS_ORIGINS: http://localhost:5173
+      OIDC_ISSUER_URL: http://localhost:8080/realms/sap-poc
+      OIDC_JWKS_URL: http://keycloak:8080/realms/sap-poc/protocol/openid-connect/certs
+      OIDC_AUDIENCE: sap-poc-api
     ports:
       - "8000:8000"
     depends_on:
@@ -32,6 +48,9 @@ services:
       - "5173:5173"
     environment:
       VITE_API_URL: http://localhost:8000
+      VITE_KEYCLOAK_URL: http://localhost:8080
+      VITE_KEYCLOAK_REALM: sap-poc
+      VITE_KEYCLOAK_CLIENT_ID: sap-poc-ui
     depends_on:
       - backend
 

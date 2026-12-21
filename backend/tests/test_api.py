@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import main
 from app.infrastructure.models import SalesOrderModel
+from app.security import UserContext, get_current_user
 
 
 @pytest.fixture
@@ -30,6 +31,12 @@ def session_factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Se
 
     monkeypatch.setattr(main, "engine", test_engine)
     main.app.dependency_overrides[main.get_session] = override_get_session
+    main.app.dependency_overrides[get_current_user] = lambda: UserContext(
+        subject="test-subject",
+        username="test-user",
+        roles=frozenset({"sales_reader"}),
+        company_codes=frozenset({"1000"}),
+    )
     yield test_session_factory
     main.app.dependency_overrides.clear()
     test_engine.dispose()
@@ -84,6 +91,57 @@ def test_invalid_limit_rejected(client: TestClient) -> None:
 def test_invalid_status_rejected(client: TestClient) -> None:
     response = client.get("/api/v1/sales-orders", params={"status": "UNKNOWN"})
     assert response.status_code == 422
+
+
+def test_sales_orders_requires_authentication(client: TestClient) -> None:
+    main.app.dependency_overrides.pop(get_current_user)
+    response = client.get("/api/v1/sales-orders")
+    assert response.status_code == 401
+
+
+def test_sales_read_role_is_required(
+    client: TestClient,
+) -> None:
+    main.app.dependency_overrides[get_current_user] = lambda: UserContext(
+        subject="test-subject",
+        username="test-user",
+        roles=frozenset(),
+        company_codes=frozenset({"1000"}),
+    )
+    response = client.get("/api/v1/sales-orders")
+    assert response.status_code == 403
+
+
+def test_sales_orders_are_scoped_to_authorized_companies(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    add_orders(
+        session_factory,
+        make_order("allowed", company_code="1000"),
+        make_order("hidden", company_code="2000"),
+    )
+
+    response = client.get("/api/v1/sales-orders")
+    denied_filter = client.get("/api/v1/sales-orders", params={"company_code": "2000"})
+    hidden_order = client.get("/api/v1/sales-orders/hidden")
+
+    assert [item["id"] for item in response.json()["items"]] == ["allowed"]
+    assert denied_filter.status_code == 403
+    assert hidden_order.status_code == 404
+
+
+def test_search_matches_order_or_customer_id(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    add_orders(session_factory, make_order("search-target"))
+
+    order_match = client.get("/api/v1/sales-orders", params={"search": "search-target"})
+    customer_match = client.get("/api/v1/sales-orders", params={"search": "cust-0001"})
+
+    assert [item["id"] for item in order_match.json()["items"]] == ["search-target"]
+    assert [item["id"] for item in customer_match.json()["items"]] == ["search-target"]
 
 
 def test_sales_orders_filter_by_customer_date_and_currency(

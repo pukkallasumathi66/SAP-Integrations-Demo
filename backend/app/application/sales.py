@@ -19,6 +19,8 @@ class ListSalesOrders:
         order_date_from: date | None,
         order_date_to: date | None,
         currency: str | None,
+        search: str | None,
+        allowed_company_codes: tuple[str, ...],
     ) -> tuple[list[object], str | None]:
         return self.repository.list_orders(
             limit=limit,
@@ -30,4 +32,6 @@ class ListSalesOrders:
             order_date_from=order_date_from,
             order_date_to=order_date_to,
             currency=currency,
+            search=search,
+            allowed_company_codes=allowed_company_codes,
         )
