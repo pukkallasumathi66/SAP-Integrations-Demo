@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import {
   authenticatedFetch,
@@ -27,6 +27,12 @@ type Page = {
   items: SalesOrder[];
   next_cursor: string | null;
   as_of: string | null;
+};
+
+type AssistantMessage = {
+  role: "user" | "assistant";
+  content: string;
+  sources?: string[];
 };
 
 type ColumnKey =
@@ -62,6 +68,7 @@ const defaultColumnOrder: ColumnKey[] = [
 ];
 
 type AuthState = "checking" | "anonymous" | "authenticated" | "error";
+type Theme = "light" | "dark";
 
 async function fetchOrders(params: {
   cursor: string | null;
@@ -143,6 +150,9 @@ function useOrdersQuery(
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(() => (
+    window.localStorage.getItem("sap-poc-theme") === "dark" ? "dark" : "light"
+  ));
   const [authState, setAuthState] = useState<AuthState>("checking");
   const [authError, setAuthError] = useState("");
   const [user, setUser] = useState<AuthUser>();
@@ -158,6 +168,16 @@ export default function App() {
   const [history, setHistory] = useState<(string | null)[]>([null]);
   const [columnOrder, setColumnOrder] = useState(defaultColumnOrder);
   const [draggedColumn, setDraggedColumn] = useState<ColumnKey>();
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantQuestion, setAssistantQuestion] = useState("");
+  const [assistantMessages, setAssistantMessages] = useState<AssistantMessage[]>([]);
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantError, setAssistantError] = useState("");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("sap-poc-theme", theme);
+  }, [theme]);
 
   useEffect(() => {
     let active = true;
@@ -268,6 +288,76 @@ export default function App() {
     });
   };
 
+  const submitAssistantQuestion = async (question: string) => {
+    const trimmedQuestion = question.trim();
+    if (!trimmedQuestion || assistantLoading) return;
+
+    const requestHistory = assistantMessages
+      .slice(-8)
+      .map(({ role, content }) => ({ role, content }));
+    const userMessage: AssistantMessage = { role: "user", content: trimmedQuestion };
+    setAssistantMessages((messages) => [
+      ...messages,
+      userMessage,
+    ].slice(-20));
+    setAssistantQuestion("");
+    setAssistantError("");
+    setAssistantLoading(true);
+
+    try {
+      const response = await authenticatedFetch("/api/v1/assistant/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: trimmedQuestion, history: requestHistory }),
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok) {
+        const detail =
+          typeof payload === "object" &&
+          payload !== null &&
+          "detail" in payload &&
+          typeof payload.detail === "string"
+            ? payload.detail
+            : `Assistant request failed (${response.status})`;
+        throw new Error(detail);
+      }
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        !("answer" in payload) ||
+        !("sources" in payload)
+      ) {
+        throw new Error("The assistant returned an invalid response.");
+      }
+      const answer = payload.answer;
+      const rawSources = payload.sources;
+      if (typeof answer !== "string" || !Array.isArray(rawSources)) {
+        throw new Error("The assistant returned an invalid response.");
+      }
+      const sources: string[] = [];
+      for (const source of rawSources) {
+        if (typeof source !== "string") {
+          throw new Error("The assistant returned an invalid response.");
+        }
+        sources.push(source);
+      }
+      const assistantMessage: AssistantMessage = { role: "assistant", content: answer, sources };
+      setAssistantMessages((messages) => [
+        ...messages,
+        assistantMessage,
+      ].slice(-20));
+    } catch (cause) {
+      setAssistantError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setAssistantLoading(false);
+    }
+  };
+
+  const handleAssistantSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitAssistantQuestion(assistantQuestion);
+  };
+
   if (authState === "checking") {
     return <main className="auth-page"><div className="auth-card">Checking sign-in…</div></main>;
   }
@@ -280,7 +370,12 @@ export default function App() {
           <h1>Sales orders</h1>
           <p>Sign in with the configured identity provider to view authorized sales data.</p>
           {authError && <p className="state error" role="alert">{authError}</p>}
-          <button type="button" onClick={handleSignIn}>Sign in</button>
+          <div className="auth-actions">
+            <button type="button" className="secondary" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
+              {theme === "light" ? "Dark mode" : "Light mode"}
+            </button>
+            <button type="button" onClick={handleSignIn}>Sign in</button>
+          </div>
         </section>
       </main>
     );
@@ -296,12 +391,20 @@ export default function App() {
         </div>
         <div className="header-actions">
           <span className="source">Source: Mock SAP</span>
+          <button
+            type="button"
+            className="secondary"
+            aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? "Dark mode" : "Light mode"}
+          </button>
           <button type="button" className="secondary" onClick={handleSignOut}>Sign out</button>
         </div>
       </header>
 
       <section className="filters" aria-label="Sales order filters">
-        <label>
+        <label className="filter-search">
           Search orders or customers
           <input
             type="search"
@@ -311,14 +414,14 @@ export default function App() {
             onChange={(event) => setSearchText(event.target.value)}
           />
         </label>
-        <label>
+        <label className="filter-company">
           Company code
           <select value={companyCode} onChange={(event) => { setCompanyCode(event.target.value); resetPagination(); }}>
             <option value="">All authorized companies</option>
             {user?.company_codes.map((code) => <option key={code} value={code}>{code}</option>)}
           </select>
         </label>
-        <label>
+        <label className="filter-status">
           Status
           <select value={status} onChange={(event) => { setStatus(event.target.value); resetPagination(); }}>
             <option value="">All statuses</option>
@@ -329,19 +432,19 @@ export default function App() {
             <option value="CANCELLED">Cancelled</option>
           </select>
         </label>
-        <label>
+        <label className="filter-customer">
           Customer ID
           <input value={customerId} maxLength={36} onChange={(event) => { setCustomerId(event.target.value); resetPagination(); }} />
         </label>
-        <label>
+        <label className="filter-date-from">
           Order date from
           <input type="date" value={dateFrom} onChange={(event) => { setDateFrom(event.target.value); resetPagination(); }} />
         </label>
-        <label>
+        <label className="filter-date-to">
           Order date to
           <input type="date" value={dateTo} onChange={(event) => { setDateTo(event.target.value); resetPagination(); }} />
         </label>
-        <label>
+        <label className="filter-currency">
           Currency
           <select value={currency} onChange={(event) => { setCurrency(event.target.value); resetPagination(); }}>
             <option value="">All currencies</option>
@@ -351,6 +454,68 @@ export default function App() {
           </select>
         </label>
         <button type="button" className="secondary" onClick={resetFilters}>Reset</button>
+      </section>
+
+      <section className="assistant-panel" aria-label="AI sales assistant">
+        <div className="assistant-panel-header">
+          <div>
+            <p className="eyebrow">AI sales assistant</p>
+            <p className="assistant-description">Read-only answers grounded in your authorized sales orders.</p>
+          </div>
+          <button
+            type="button"
+            className="secondary"
+            aria-expanded={assistantOpen}
+            onClick={() => setAssistantOpen((open) => !open)}
+          >
+            {assistantOpen ? "Hide assistant" : "Ask AI"}
+          </button>
+        </div>
+        {assistantOpen && (
+          <div className="assistant-body">
+            {assistantMessages.length === 0 ? (
+              <div className="assistant-empty">
+                <p>Ask a question about your orders. Vertex AI must be configured to enable answers.</p>
+                <div className="assistant-suggestions">
+                  <button type="button" className="secondary" onClick={() => void submitAssistantQuestion("Which orders are delayed?")}>
+                    Which orders are delayed?
+                  </button>
+                  <button type="button" className="secondary" onClick={() => void submitAssistantQuestion("Summarize orders by status.")}>
+                    Summarize orders by status
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="assistant-messages" role="log" aria-live="polite">
+                {assistantMessages.map((message, index) => (
+                  <article className={`assistant-message ${message.role}`} key={`${message.role}-${index}`}>
+                    <p>{message.content}</p>
+                    {message.sources && message.sources.length > 0 && (
+                      <small>Sources: {message.sources.join(", ")}</small>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+            {assistantLoading && (
+              <p className="assistant-status">Checking authorized orders and preparing an answer…</p>
+            )}
+            {assistantError && <p className="assistant-error" role="alert">{assistantError}</p>}
+            <form className="assistant-form" onSubmit={handleAssistantSubmit}>
+              <input
+                type="text"
+                value={assistantQuestion}
+                maxLength={500}
+                aria-label="Ask the sales assistant"
+                placeholder="Ask about orders, status, or customers"
+                onChange={(event) => setAssistantQuestion(event.target.value)}
+              />
+              <button type="submit" disabled={assistantLoading || !assistantQuestion.trim()}>
+                Ask
+              </button>
+            </form>
+          </div>
+        )}
       </section>
 
       {query.isLoading && <div className="state">Loading orders…</div>}

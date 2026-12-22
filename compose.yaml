@@ -32,12 +32,16 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://sap:sap@postgres:5432/sap_poc
-      CORS_ORIGINS: http://localhost:5173
+      CORS_ORIGINS: http://localhost:${FRONTEND_HOST_PORT:-5174}
       OIDC_ISSUER_URL: http://localhost:8080/realms/sap-poc
       OIDC_JWKS_URL: http://keycloak:8080/realms/sap-poc/protocol/openid-connect/certs
       OIDC_AUDIENCE: sap-poc-api
+      ASSISTANT_PROVIDER: ${ASSISTANT_PROVIDER:-vertex_ai}
+      VERTEX_AI_PROJECT: ${VERTEX_AI_PROJECT:-}
+      VERTEX_AI_LOCATION: ${VERTEX_AI_LOCATION:-us-central1}
+      VERTEX_AI_MODEL: ${VERTEX_AI_MODEL:-gemini-2.5-flash}
     ports:
-      - "8000:8000"
+      - "${API_HOST_PORT:-8001}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,9 +49,9 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "5173:5173"
+      - "${FRONTEND_HOST_PORT:-5174}:5173"
     environment:
-      VITE_API_URL: http://localhost:8000
+      VITE_API_URL: http://localhost:${API_HOST_PORT:-8001}
       VITE_KEYCLOAK_URL: http://localhost:8080
       VITE_KEYCLOAK_REALM: sap-poc
       VITE_KEYCLOAK_CLIENT_ID: sap-poc-ui

@@ -14,12 +14,17 @@ const keycloak = new Keycloak({
   clientId: import.meta.env.VITE_KEYCLOAK_CLIENT_ID ?? "sap-poc-ui",
 });
 
+let initialization: Promise<boolean> | undefined;
+
 export function initializeAuth(): Promise<boolean> {
-  return keycloak.init({
-    onLoad: "check-sso",
-    pkceMethod: "S256",
-    checkLoginIframe: false,
-  });
+  if (!initialization) {
+    initialization = keycloak.init({
+      onLoad: "check-sso",
+      pkceMethod: "S256",
+      checkLoginIframe: false,
+    });
+  }
+  return initialization;
 }
 
 export function signIn(): Promise<void> {
@@ -30,13 +35,19 @@ export function signOut(): Promise<void> {
   return keycloak.logout({ redirectUri: window.location.origin });
 }
 
-export async function authenticatedFetch(path: string): Promise<Response> {
+export async function authenticatedFetch(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
   if (!keycloak.authenticated) {
     throw new Error("Your session has expired. Sign in again.");
   }
   await keycloak.updateToken(30);
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${keycloak.token}`);
   return fetch(`${apiUrl}${path}`, {
-    headers: { Authorization: `Bearer ${keycloak.token}` },
+    ...init,
+    headers,
   });
 }
 

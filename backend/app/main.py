@@ -3,12 +3,14 @@ import binascii
 import json
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
+from app.assistant import answer_sales_question
 from app.infrastructure.database import Base, engine, get_session
 from app.infrastructure.repositories import SqlAlchemySalesOrderRepository
 from app.security import UserContext, require_sales_reader
@@ -19,7 +21,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in settings.cors_origins.split(",")],
     allow_credentials=False,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -60,6 +62,21 @@ class UserResponse(BaseModel):
     company_codes: list[str]
 
 
+class AssistantHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1000)
+
+
+class AssistantRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    history: list[AssistantHistoryMessage] = Field(default_factory=list, max_length=8)
+
+
+class AssistantResponse(BaseModel):
+    answer: str
+    sources: list[str]
+
+
 def encode_cursor(created_at: datetime, order_id: str) -> str:
     payload = json.dumps({"created_at": created_at.isoformat(), "id": order_id})
     return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
@@ -95,6 +112,24 @@ def get_authenticated_user(user: UserContext = Depends(require_sales_reader)) ->
         roles=sorted(user.roles),
         company_codes=sorted(user.company_codes),
     )
+
+
+@app.post("/api/v1/assistant/ask", response_model=AssistantResponse)
+def ask_assistant(
+    payload: AssistantRequest,
+    user: UserContext = Depends(require_sales_reader),
+    session: Session = Depends(get_session),
+) -> AssistantResponse:
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question cannot be blank")
+    answer = answer_sales_question(
+        question=question,
+        history=[(message.role, message.content) for message in payload.history],
+        session=session,
+        user=user,
+    )
+    return AssistantResponse(answer=answer.answer, sources=answer.sources)
 
 
 @app.get("/api/v1/sales-orders", response_model=PageResponse)

@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -11,8 +12,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import main
+from app.assistant import make_sales_order_search_tool
 from app.infrastructure.models import SalesOrderModel
 from app.security import UserContext, get_current_user
+from app.settings import settings
 
 
 @pytest.fixture
@@ -99,6 +102,94 @@ def test_sales_orders_requires_authentication(client: TestClient) -> None:
     assert response.status_code == 401
 
 
+def test_assistant_requires_authentication(client: TestClient) -> None:
+    main.app.dependency_overrides.pop(get_current_user)
+    response = client.post("/api/v1/assistant/ask", json={"question": "Show delayed orders"})
+    assert response.status_code == 401
+
+
+def test_assistant_reports_missing_vertex_configuration(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "assistant_provider", "vertex_ai")
+    monkeypatch.setattr(settings, "vertex_ai_project", None)
+
+    response = client.post("/api/v1/assistant/ask", json={"question": "Show delayed orders"})
+
+    assert response.status_code == 503
+    assert "VERTEX_AI_PROJECT" in response.json()["detail"]
+
+
+def test_ollama_assistant_uses_scoped_order_search(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add_orders(
+        session_factory,
+        make_order("visible", company_code="1000"),
+        make_order("hidden", company_code="2000"),
+    )
+    monkeypatch.setattr(settings, "assistant_provider", "ollama")
+    requests: list[dict[str, object]] = []
+    timeouts: list[float] = []
+
+    def fake_post(url: str, *, json: dict[str, object], timeout: float) -> httpx.Response:
+        requests.append(json)
+        timeouts.append(timeout)
+        if len(requests) == 1:
+            response_body = {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "search_sales_orders",
+                                "arguments": {},
+                            }
+                        }
+                    ],
+                }
+            }
+        else:
+            response_body = {
+                "message": {
+                    "role": "assistant",
+                    "content": "The authorized order is 4500visible.",
+                }
+            }
+        return httpx.Response(
+            200,
+            json=response_body,
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr("app.assistant.httpx.post", fake_post)
+    response = client.post(
+        "/api/v1/assistant/ask",
+        json={"question": "Show my delayed orders"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "The authorized order is 4500visible.",
+        "sources": ["4500visible"],
+    }
+    assert len(requests) == 2
+    assert requests[0]["options"]["num_predict"] == 160
+    assert timeouts == [120.0, 120.0]
+    tool_results = [
+        message["content"]
+        for message in requests[1]["messages"]
+        if message.get("role") == "tool"
+    ]
+    assert len(tool_results) == 1
+    assert "4500visible" in tool_results[0]
+    assert "4500hidden" not in tool_results[0]
+
+
 def test_sales_read_role_is_required(
     client: TestClient,
 ) -> None:
@@ -129,6 +220,32 @@ def test_sales_orders_are_scoped_to_authorized_companies(
     assert [item["id"] for item in response.json()["items"]] == ["allowed"]
     assert denied_filter.status_code == 403
     assert hidden_order.status_code == 404
+
+
+def test_assistant_search_tool_enforces_company_scope(
+    session_factory: sessionmaker[Session],
+) -> None:
+    add_orders(
+        session_factory,
+        make_order("visible", company_code="1000"),
+        make_order("hidden", company_code="2000"),
+    )
+    user = UserContext(
+        subject="test-subject",
+        username="test-user",
+        roles=frozenset({"sales_reader"}),
+        company_codes=frozenset({"1000"}),
+    )
+    source_order_ids: set[str] = set()
+
+    with session_factory() as session:
+        search_orders = make_sales_order_search_tool(session, user, source_order_ids)
+        visible = search_orders()
+        denied = search_orders(company_code="2000")
+
+    assert [order["sap_order_id"] for order in visible["orders"]] == ["4500visible"]
+    assert denied == {"error": "The requested company code is outside your access scope."}
+    assert source_order_ids == {"4500visible"}
 
 
 def test_search_matches_order_or_customer_id(

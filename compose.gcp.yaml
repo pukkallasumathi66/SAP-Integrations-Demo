@@ -1,0 +1,9 @@
+services:
+  backend:
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+    volumes:
+      - type: bind
+        source: "${GOOGLE_CLOUD_CONFIG_DIR:?Set GOOGLE_CLOUD_CONFIG_DIR in .env}"
+        target: /root/.config/gcloud
+        read_only: true
