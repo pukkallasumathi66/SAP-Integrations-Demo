@@ -3,6 +3,15 @@
 Local implementation of the first sprint: synthetic sales orders, a FastAPI/PostgreSQL API,
 and a React/TypeScript table.
 
+See the [architecture and technical design](docs/architecture.md) for the system diagrams,
+APIs, authentication, data model, technology stack, AI provider profiles, and current
+limitations.
+
+Architecture deliverables:
+
+- [PowerPoint presentation](docs/SAP-Sales-Orders-POC-Architecture.pptx)
+- [Architecture diagram (SVG)](docs/architecture-diagram.svg)
+
 ## Start
 
 ```powershell
