@@ -3,11 +3,11 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Any, Literal, cast
 
 import httpx
 from fastapi import HTTPException
-from google import genai
+import google.genai as genai
 from google.genai import types
 from google.genai.errors import APIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -306,7 +306,7 @@ def answer_sales_question(
         ) as client:
             response = client.models.generate_content(
                 model=settings.vertex_ai_model,
-                contents=contents,
+                contents=cast(Any, contents),
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
                     tools=[search_tool],
@@ -317,6 +317,12 @@ def answer_sales_question(
                     ),
                 ),
             )
+    except APIError as error:
+        logger.exception("Vertex AI request failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Vertex AI request failed. Check project, API access, region, and model.",
+        ) from error
     except Exception as error:
         if (
             error.__class__.__name__ != "DefaultCredentialsError"
@@ -327,12 +333,6 @@ def answer_sales_question(
         raise HTTPException(
             status_code=503,
             detail="Vertex AI credentials are unavailable in the backend. Configure Google ADC.",
-        ) from error
-    except APIError as error:
-        logger.exception("Vertex AI request failed")
-        raise HTTPException(
-            status_code=502,
-            detail="Vertex AI request failed. Check project, API access, region, and model.",
         ) from error
 
     answer = response.text

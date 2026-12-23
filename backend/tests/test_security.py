@@ -1,7 +1,11 @@
+import base64
+import json
 import time
+from collections.abc import Mapping
 
-import jwt
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -29,21 +33,30 @@ def create_token(
     audience: str = settings.oidc_audience,
 ) -> str:
     now = int(time.time())
-    return jwt.encode(
-        {
-            "iss": settings.oidc_issuer_url,
-            "aud": audience,
-            "iat": now,
-            "exp": now + 60,
-            "sub": "user-123",
-            "preferred_username": "analyst",
-            "realm_access": {"roles": ["sales_reader"]},
-            "company_codes": "1000,2000",
-        },
-        private_key,
-        algorithm="RS256",
-        headers={"kid": "test-key"},
+    header = {"alg": "RS256", "kid": "test-key", "typ": "JWT"}
+    payload = {
+        "iss": settings.oidc_issuer_url,
+        "aud": audience,
+        "iat": now,
+        "exp": now + 60,
+        "sub": "user-123",
+        "preferred_username": "analyst",
+        "realm_access": {"roles": ["sales_reader"]},
+        "company_codes": "1000,2000",
+    }
+
+    def encode_segment(value: Mapping[str, object]) -> str:
+        encoded = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(encoded).rstrip(b"=").decode("ascii")
+
+    signing_input = f"{encode_segment(header)}.{encode_segment(payload)}"
+    signature = private_key.sign(
+        signing_input.encode("ascii"),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
     )
+    encoded_signature = base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
+    return f"{signing_input}.{encoded_signature}"
 
 
 def test_current_user_validates_and_extracts_token_claims(monkeypatch: pytest.MonkeyPatch) -> None:

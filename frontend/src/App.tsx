@@ -342,7 +342,7 @@ export default function App() {
         sources.push(source);
       }
       const assistantMessage: AssistantMessage = { role: "assistant", content: answer, sources };
-      setAssistantMessages((messages) => [
+      setAssistantMessages((messages: AssistantMessage[]) => [
         ...messages,
         assistantMessage,
       ].slice(-20));

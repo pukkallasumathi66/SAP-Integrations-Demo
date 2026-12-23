@@ -3,6 +3,7 @@ import json
 from collections.abc import Iterator
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
@@ -132,7 +133,7 @@ def test_ollama_assistant_uses_scoped_order_search(
         make_order("hidden", company_code="2000"),
     )
     monkeypatch.setattr(settings, "assistant_provider", "ollama")
-    requests: list[dict[str, object]] = []
+    requests: list[dict[str, Any]] = []
     timeouts: list[float] = []
 
     def fake_post(url: str, *, json: dict[str, object], timeout: float) -> httpx.Response:
@@ -243,7 +244,9 @@ def test_assistant_search_tool_enforces_company_scope(
         visible = search_orders()
         denied = search_orders(company_code="2000")
 
-    assert [order["sap_order_id"] for order in visible["orders"]] == ["4500visible"]
+    visible_orders = visible["orders"]
+    assert isinstance(visible_orders, list)
+    assert [order["sap_order_id"] for order in visible_orders] == ["4500visible"]
     assert denied == {"error": "The requested company code is outside your access scope."}
     assert source_order_ids == {"4500visible"}
 

@@ -7,11 +7,19 @@ export type AuthUser = {
   company_codes: string[];
 };
 
-const apiUrl = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+type ViteEnvironment = {
+  VITE_API_URL?: string;
+  VITE_KEYCLOAK_URL?: string;
+  VITE_KEYCLOAK_REALM?: string;
+  VITE_KEYCLOAK_CLIENT_ID?: string;
+};
+
+const env = (import.meta as ImportMeta & { env: ViteEnvironment }).env;
+const apiUrl = env.VITE_API_URL ?? "http://localhost:8000";
 const keycloak = new Keycloak({
-  url: import.meta.env.VITE_KEYCLOAK_URL ?? "http://localhost:8080",
-  realm: import.meta.env.VITE_KEYCLOAK_REALM ?? "sap-poc",
-  clientId: import.meta.env.VITE_KEYCLOAK_CLIENT_ID ?? "sap-poc-ui",
+  url: env.VITE_KEYCLOAK_URL ?? "http://localhost:8080",
+  realm: env.VITE_KEYCLOAK_REALM ?? "sap-poc",
+  clientId: env.VITE_KEYCLOAK_CLIENT_ID ?? "sap-poc-ui",
 });
 
 let initialization: Promise<boolean> | undefined;
